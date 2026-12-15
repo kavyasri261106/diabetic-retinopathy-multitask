@@ -1,0 +1,41 @@
+# Python / Virtual Environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Jupyter Notebooks
+.ipynb_checkpoints/
+
+# Environment & Secrets (NEVER commit credentials!)
+.env
+.env.*
+kaggle.json
+.kaggle/
+.streamlit/secrets.toml
+
+# Datasets (keep large / restricted datasets out of GitHub)
+data/*
+!data/README.md
+
+# Large model weights, checkpoints, archives, and logs
+models/checkpoints/
+*.pt
+*.pth
+*.onnx
+*.keras
+*.h5
+*.zip
+*.log
+logs/
+mlruns/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
