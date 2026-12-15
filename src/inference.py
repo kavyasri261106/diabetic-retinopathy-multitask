@@ -96,6 +96,11 @@ class DRScreeningEngine:
         self.load_error: str | None = None
         self._load_backend()
 
+    @property
+    def model_loaded(self) -> bool:
+        """Return True when PyTorch or ONNX weights are active."""
+        return self.backend_mode != "untrained_preview"
+
     def _load_metadata(self) -> dict[str, Any]:
         if self.metadata_path.exists():
             try:

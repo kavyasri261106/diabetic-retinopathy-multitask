@@ -6,6 +6,7 @@ Run locally with:
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 
@@ -41,6 +42,15 @@ st.set_page_config(
 def get_engine() -> DRScreeningEngine:
     """Cache the loaded model backend across Streamlit reruns."""
     return DRScreeningEngine()
+
+
+def _render_image(container: object, image: object, caption: str) -> None:
+    """Render an image cleanly across Streamlit 1.39 (use_column_width) and 1.40+ (use_container_width)."""
+    params = inspect.signature(container.image).parameters  # type: ignore[attr-defined]
+    if "use_container_width" in params:
+        container.image(image, caption=caption, use_container_width=True)  # type: ignore[attr-defined]
+    else:
+        container.image(image, caption=caption, use_column_width=True)  # type: ignore[attr-defined]
 
 
 def _generate_demo_fundus(seed: int = 42) -> np.ndarray:
@@ -178,28 +188,16 @@ def main() -> None:
             # Visual Panels
             st.subheader("Retinal Image & Explainability Panels")
             vis_cols = st.columns(4 if result.model_loaded else 2)
-            vis_cols[0].image(result.natural_cropped_rgb, caption="1. FOV-Cropped Natural Fundus", use_container_width=True)
-            vis_cols[1].image(
-                result.preprocessed_rgb,
-                caption=f"2. Preprocessed ({preprocess_mode})",
-                use_container_width=True,
-            )
+            _render_image(vis_cols[0], result.natural_cropped_rgb, "1. FOV-Cropped Natural Fundus")
+            _render_image(vis_cols[1], result.preprocessed_rgb, f"2. Preprocessed ({preprocess_mode})")
             if result.model_loaded:
                 if result.gradcam_overlay_rgb is not None:
-                    vis_cols[2].image(
-                        result.gradcam_overlay_rgb,
-                        caption="3. Grad-CAM Attention Overlay",
-                        use_container_width=True,
-                    )
+                    _render_image(vis_cols[2], result.gradcam_overlay_rgb, "3. Grad-CAM Attention Overlay")
                 else:
                     vis_cols[2].info("Grad-CAM requires the PyTorch backend.")
 
                 if result.lesion_overlay_rgb is not None:
-                    vis_cols[3].image(
-                        result.lesion_overlay_rgb,
-                        caption="4. 4-Lesion U-Net Localization",
-                        use_container_width=True,
-                    )
+                    _render_image(vis_cols[3], result.lesion_overlay_rgb, "4. 4-Lesion U-Net Localization")
 
             # Multi-Task Report
             if result.model_loaded and result.predicted_grade is not None:
@@ -292,9 +290,9 @@ def main() -> None:
                 st.subheader("Generated Training & Evaluation Figures")
                 for i in range(0, len(fig_paths), 2):
                     cols = st.columns(2)
-                    cols[0].image(str(fig_paths[i]), caption=fig_paths[i].stem.replace("_", " ").title(), use_container_width=True)
+                    _render_image(cols[0], str(fig_paths[i]), fig_paths[i].stem.replace("_", " ").title())
                     if i + 1 < len(fig_paths):
-                        cols[1].image(str(fig_paths[i + 1]), caption=fig_paths[i + 1].stem.replace("_", " ").title(), use_container_width=True)
+                        _render_image(cols[1], str(fig_paths[i + 1]), fig_paths[i + 1].stem.replace("_", " ").title())
         else:
             st.info(
                 "No evaluation metadata found yet (`models/model_metadata.json`). "

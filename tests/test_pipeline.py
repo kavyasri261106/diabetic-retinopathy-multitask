@@ -186,6 +186,7 @@ class TestGradCAMAndInferenceEngine(unittest.TestCase):
             onnx_path=Path("nonexistent_model.onnx"),
             metadata_path=Path("nonexistent_meta.json"),
         )
+        self.assertFalse(engine.model_loaded)
         res = engine.predict(rgb)
         self.assertFalse(res.model_loaded)
         self.assertEqual(res.backend_mode, "untrained_preview")
