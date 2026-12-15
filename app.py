@@ -18,6 +18,7 @@ import streamlit as st
 from PIL import Image
 
 from config.config import (
+    ASSETS_DIR,
     CLASS_DESCRIPTIONS,
     CLASS_NAMES,
     DEFAULT_PREPROCESS_MODE,
@@ -136,24 +137,35 @@ def main() -> None:
     # TAB 1: Screening & Lesion Localization
     # ------------------------------------------------------------------
     with tab_screen:
-        col_up, col_demo = st.columns([3, 1])
+        col_up, col_demo = st.columns([2.5, 1.5])
         with col_up:
             uploaded = st.file_uploader(
                 "Upload a retinal fundus image (PNG, JPG, JPEG, TIF)",
                 type=["png", "jpg", "jpeg", "tif", "tiff"],
             )
+        sample_dir = ASSETS_DIR / "sample_images"
+        sample_files = sorted(
+            p for p in sample_dir.glob("*") if p.suffix.lower() in (".png", ".jpg", ".jpeg")
+        ) if sample_dir.exists() else []
         with col_demo:
-            st.write("")
-            st.write("")
-            use_demo = st.checkbox("Use synthetic UI preview image", value=(uploaded is None))
+            sample_options = [p.name for p in sample_files] + ["Synthetic UI preview"]
+            chosen_sample = st.selectbox(
+                "Or test a built-in sample image",
+                options=sample_options,
+                index=0,
+            )
 
         rgb_img: np.ndarray | None = None
         if uploaded is not None:
             pil_img = Image.open(uploaded).convert("RGB")
             rgb_img = np.array(pil_img)
-        elif use_demo:
+        elif chosen_sample == "Synthetic UI preview":
             rgb_img = _generate_demo_fundus()
             st.caption("Showing a synthetic fundus-like image for UI & preprocessing demonstration.")
+        else:
+            sample_path = sample_dir / chosen_sample
+            rgb_img = np.array(Image.open(sample_path).convert("RGB"))
+            st.caption(f"Loaded public-domain sample fundus image: `{chosen_sample}`")
 
         if rgb_img is None:
             st.info("Upload a retinal fundus photograph above to begin screening.")
