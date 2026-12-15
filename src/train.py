@@ -12,6 +12,7 @@ Key accuracy & generalization features:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import random
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.model_selection import StratifiedShuffleSplit
 import torch
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
@@ -47,12 +49,14 @@ from config.config import (
     CLASS_NAMES,
     DEFAULT_PREPROCESS_MODE,
     EARLY_STOPPING_PATIENCE,
+    EMA_DECAY,
     ENCODER_LR,
     FIGURES_DIR,
     FINETUNE_EPOCHS,
     GRAD_CLIP_NORM,
     HEAD_LR,
     IMAGE_SIZE,
+    INTERNAL_VAL_RATIO_FROM_TRAIN,
     LESION_CLASSES,
     MANIFESTS_DIR,
     MODEL_METADATA_PATH,
@@ -61,6 +65,7 @@ from config.config import (
     NUM_WORKERS,
     RANDOM_SEED,
     REPORTS_DIR,
+    USE_EMA,
     WARMUP_EPOCHS,
     WARMUP_LR,
     WEIGHT_DECAY,
@@ -83,6 +88,26 @@ def set_seed(seed: int = RANDOM_SEED) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+class ModelEMA:
+    """Exponential Moving Average of model weights to stabilize and boost accuracy."""
+
+    def __init__(self, model: MultiTaskDRModel, decay: float = EMA_DECAY) -> None:
+        self.decay = decay
+        self.ema_model = copy.deepcopy(model).eval()
+        for p in self.ema_model.parameters():
+            p.requires_grad_(False)
+
+    @torch.no_grad()
+    def update(self, model: MultiTaskDRModel) -> None:
+        msd = model.state_dict()
+        for k, ema_v in self.ema_model.state_dict().items():
+            model_v = msd[k].detach()
+            if ema_v.dtype.is_floating_point:
+                ema_v.mul_(self.decay).add_(model_v, alpha=1.0 - self.decay)
+            else:
+                ema_v.copy_(model_v)
 
 
 def compute_class_weights_from_manifest(df: pd.DataFrame) -> tuple[torch.Tensor, float]:
@@ -172,6 +197,7 @@ def evaluate_model(
         n_batches += 1
 
         if use_tta:
+            # 8x Dihedral Test-Time Augmentation (flips + 90/180/270 rotations)
             det_p_list = [torch.sigmoid(outputs["det_logits"])]
             grade_p_list = [torch.softmax(outputs["grade_logits"], dim=1)]
             seg_p_list = [torch.sigmoid(outputs["seg_logits"])]
@@ -182,6 +208,20 @@ def evaluate_model(
                 det_p_list.append(torch.sigmoid(aug_out["det_logits"]))
                 grade_p_list.append(torch.softmax(aug_out["grade_logits"], dim=1))
                 seg_p_list.append(torch.flip(torch.sigmoid(aug_out["seg_logits"]), dims=flip_dims))
+
+            for k_rot in (1, 3):
+                rot_in = torch.rot90(images, k=k_rot, dims=(2, 3))
+                rot_out = model(rot_in)
+                det_p_list.append(torch.sigmoid(rot_out["det_logits"]))
+                grade_p_list.append(torch.softmax(rot_out["grade_logits"], dim=1))
+                seg_p_list.append(torch.rot90(torch.sigmoid(rot_out["seg_logits"]), k=-k_rot, dims=(2, 3)))
+
+                rot_flip_in = torch.flip(rot_in, dims=[3])
+                rf_out = model(rot_flip_in)
+                det_p_list.append(torch.sigmoid(rf_out["det_logits"]))
+                grade_p_list.append(torch.softmax(rf_out["grade_logits"], dim=1))
+                unflipped = torch.flip(torch.sigmoid(rf_out["seg_logits"]), dims=[3])
+                seg_p_list.append(torch.rot90(unflipped, k=-k_rot, dims=(2, 3)))
 
             det_probs = torch.stack(det_p_list, dim=0).mean(dim=0)
             grade_probs = torch.stack(grade_p_list, dim=0).mean(dim=0)
@@ -265,9 +305,34 @@ def export_to_onnx(
         return False
 
 
+def _split_internal_val_from_train(
+    train_df: pd.DataFrame,
+    val_ratio: float = INTERNAL_VAL_RATIO_FROM_TRAIN,
+    seed: int = RANDOM_SEED,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Carve a stratified early-stopping validation slice from the 80% training split."""
+    if len(train_df) < 10:
+        return train_df.copy(), train_df.copy()
+
+    strat_col = train_df["severity_label"].astype(str)
+    if (strat_col.value_counts() < 2).any():
+        strat_col = train_df["dr_label"].astype(str)
+
+    n_classes = int(strat_col.nunique())
+    val_n = int(round(len(train_df) * val_ratio))
+    if (strat_col.value_counts() < 2).any() or val_n < n_classes or (len(train_df) - val_n) < n_classes:
+        val_n = max(1, val_n)
+        shuffled = train_df.sample(frac=1.0, random_state=seed).reset_index(drop=True)
+        return shuffled.iloc[val_n:].reset_index(drop=True), shuffled.iloc[:val_n].reset_index(drop=True)
+
+    splitter = StratifiedShuffleSplit(n_splits=1, test_size=val_ratio, random_state=seed)
+    tr_idx, val_idx = next(splitter.split(train_df, strat_col))
+    return train_df.iloc[tr_idx].reset_index(drop=True), train_df.iloc[val_idx].reset_index(drop=True)
+
+
 def train_pipeline(
     train_manifest: Path,
-    val_manifest: Path,
+    val_manifest: Path | None = None,
     test_manifest: Path | None = None,
     backbone_name: str = BACKBONE_NAME,
     image_size: tuple[int, int] = IMAGE_SIZE,
@@ -278,6 +343,7 @@ def train_pipeline(
     use_segmentation: bool = True,
     pretrained: bool = True,
     use_tta: bool = True,
+    use_ema: bool = USE_EMA,
     checkpoint_out: Path = BEST_CHECKPOINT_PATH,
     onnx_out: Path = BEST_ONNX_PATH,
     metadata_out: Path = MODEL_METADATA_PATH,
@@ -289,11 +355,22 @@ def train_pipeline(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Training MultiTaskDRModel ({backbone_name}) on device: {device}")
 
+    full_train_df = pd.read_csv(train_manifest)
+    if val_manifest is not None and Path(val_manifest).exists() and Path(val_manifest) != Path(train_manifest):
+        train_df = full_train_df
+        val_df = pd.read_csv(val_manifest)
+    else:
+        train_df, val_df = _split_internal_val_from_train(full_train_df, seed=seed)
+        print(
+            f"Using 80/20 split with internal validation carved from train pool: "
+            f"fit={len(train_df)} | internal_val={len(val_df)}"
+        )
+
     train_ds = RetinalMultiTaskDataset(
-        train_manifest, image_size=image_size, preprocess_mode=preprocess_mode, augment=True, seed=seed
+        train_df, image_size=image_size, preprocess_mode=preprocess_mode, augment=True, seed=seed
     )
     val_ds = RetinalMultiTaskDataset(
-        val_manifest, image_size=image_size, preprocess_mode=preprocess_mode, augment=False, seed=seed
+        val_df, image_size=image_size, preprocess_mode=preprocess_mode, augment=False, seed=seed
     )
     test_ds = (
         RetinalMultiTaskDataset(
@@ -326,6 +403,7 @@ def train_pipeline(
     ).to(device)
 
     scaler = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
+    ema = ModelEMA(model, decay=EMA_DECAY) if use_ema else None
     history: list[dict[str, Any]] = []
     best_score = -1.0
     patience_counter = 0
@@ -358,13 +436,16 @@ def train_pipeline(
                 torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP_NORM)
                 scaler.step(optimizer)
                 scaler.update()
+                if ema is not None:
+                    ema.update(model)
 
                 train_loss += breakdown["total"]
                 train_batches += 1
                 pbar.set_postfix(loss=f"{breakdown['total']:.3f}")
 
             scheduler.step()
-            val_res = evaluate_model(model, val_loader, criterion, device, use_tta=False)
+            eval_target = ema.ema_model if (ema is not None and stage_name == "Finetune") else model
+            val_res = evaluate_model(eval_target, val_loader, criterion, device, use_tta=False)
             qwk = val_res["grading"].get("qwk", 0.0)
             acc = val_res["grading"].get("accuracy", 0.0)
             dice = val_res["segmentation"].get("mean_dice", 0.0)
@@ -401,7 +482,7 @@ def train_pipeline(
                 patience_counter = 0
                 torch.save(
                     {
-                        "state_dict": model.state_dict(),
+                        "state_dict": eval_target.state_dict(),
                         "backbone_name": backbone_name,
                         "image_size": list(image_size),
                         "preprocess_mode": preprocess_mode,
@@ -508,7 +589,7 @@ def train_pipeline(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Multi-Task Diabetic Retinopathy Model")
     parser.add_argument("--train-manifest", type=Path, default=MANIFESTS_DIR / "train.csv")
-    parser.add_argument("--val-manifest", type=Path, default=MANIFESTS_DIR / "val.csv")
+    parser.add_argument("--val-manifest", type=Path, default=None)
     parser.add_argument("--test-manifest", type=Path, default=MANIFESTS_DIR / "test.csv")
     parser.add_argument("--backbone", type=str, default=BACKBONE_NAME)
     parser.add_argument("--preprocess-mode", type=str, default=DEFAULT_PREPROCESS_MODE)

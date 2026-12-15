@@ -269,21 +269,28 @@ def build_unified_manifests(
     train_df = full_df.iloc[train_idx].reset_index(drop=True)
     temp_df = full_df.iloc[temp_idx].reset_index(drop=True)
 
-    temp_strat = strat_key.iloc[temp_idx]
-    val_prop_of_temp = VAL_RATIO / (VAL_RATIO + TEST_RATIO)
-    if (temp_strat.value_counts() < 2).any():
-        temp_strat = temp_df["dr_label"].astype(str)
-
-    splitter_2 = StratifiedShuffleSplit(
-        n_splits=1, test_size=(1.0 - val_prop_of_temp), random_state=seed
-    )
-    val_rel_idx, test_rel_idx = next(splitter_2.split(temp_df, temp_strat))
-    val_df = temp_df.iloc[val_rel_idx].reset_index(drop=True)
-    test_df = temp_df.iloc[test_rel_idx].reset_index(drop=True)
-
     output_dir.mkdir(parents=True, exist_ok=True)
+    if VAL_RATIO > 0.0:
+        temp_strat = strat_key.iloc[temp_idx]
+        val_prop_of_temp = VAL_RATIO / (VAL_RATIO + TEST_RATIO)
+        if (temp_strat.value_counts() < 2).any():
+            temp_strat = temp_df["dr_label"].astype(str)
+
+        splitter_2 = StratifiedShuffleSplit(
+            n_splits=1, test_size=(1.0 - val_prop_of_temp), random_state=seed
+        )
+        val_rel_idx, test_rel_idx = next(splitter_2.split(temp_df, temp_strat))
+        val_df = temp_df.iloc[val_rel_idx].reset_index(drop=True)
+        test_df = temp_df.iloc[test_rel_idx].reset_index(drop=True)
+        val_df.to_csv(output_dir / "val.csv", index=False)
+    else:
+        val_df = pd.DataFrame(columns=full_df.columns)
+        test_df = temp_df
+        stale_val = output_dir / "val.csv"
+        if stale_val.exists():
+            stale_val.unlink()
+
     train_df.to_csv(output_dir / "train.csv", index=False)
-    val_df.to_csv(output_dir / "val.csv", index=False)
     test_df.to_csv(output_dir / "test.csv", index=False)
     full_df.to_csv(output_dir / "all_samples.csv", index=False)
 

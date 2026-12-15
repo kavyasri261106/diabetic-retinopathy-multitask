@@ -136,7 +136,9 @@ class TestDataLoaderAndMetrics(unittest.TestCase):
             aptos_dir=aptos_dir, idrid_dir=idrid_dir, output_dir=out_manifests
         )
         self.assertEqual(len(splits["all"]), 25)
-        self.assertEqual(len(splits["train"]) + len(splits["val"]) + len(splits["test"]), 25)
+        self.assertEqual(len(splits["train"]), 20)  # 80% training
+        self.assertEqual(len(splits["test"]), 5)    # 20% testing
+        self.assertEqual(len(splits["train"]) + len(splits["test"]), 25)
 
     def test_metrics_grading_detection_and_segmentation(self) -> None:
         y_true = np.array([0, 1, 2, 3, 4, 0, 2, 4])

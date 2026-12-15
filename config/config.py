@@ -95,9 +95,12 @@ IDRID_LESION_FOLDER_HINTS: dict[str, tuple[str, ...]] = {
 # Reproducibility & Dataset Splitting
 # ---------------------------------------------------------------------------
 RANDOM_SEED: int = 42
-TRAIN_RATIO: float = 0.70
-VAL_RATIO: float = 0.15
-TEST_RATIO: float = 0.15
+TRAIN_RATIO: float = 0.80
+VAL_RATIO: float = 0.0
+TEST_RATIO: float = 0.20
+# Internal validation slice carved from the 80% training pool for early stopping
+# without touching the strictly held-out 20% test set.
+INTERNAL_VAL_RATIO_FROM_TRAIN: float = 0.10
 
 # ---------------------------------------------------------------------------
 # Image Preprocessing & Quality Validation
@@ -134,13 +137,15 @@ SUPPORTED_BACKBONES: tuple[str, ...] = (
 BATCH_SIZE: int = 16
 NUM_WORKERS: int = 0 if os.name == "nt" else 2
 WARMUP_EPOCHS: int = 6
-FINETUNE_EPOCHS: int = 24
+FINETUNE_EPOCHS: int = 30
 WARMUP_LR: float = 1e-3
-ENCODER_LR: float = 1e-4
+ENCODER_LR: float = 1.5e-4
 HEAD_LR: float = 5e-4
 WEIGHT_DECAY: float = 1e-4
-EARLY_STOPPING_PATIENCE: int = 6
+EARLY_STOPPING_PATIENCE: int = 7
 GRAD_CLIP_NORM: float = 1.0
+USE_EMA: bool = True
+EMA_DECAY: float = 0.999
 
 # Multi-task loss weights
 LAMBDA_DET: float = 0.5
